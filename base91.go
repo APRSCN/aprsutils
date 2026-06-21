@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"unicode/utf8"
+
+	"go.gh.ink/toolbox/data"
 )
 
 // ToDecimal transfers Base91 to decimal
@@ -66,9 +68,9 @@ func FromDecimal(number int, width ...int) (string, error) {
 	result = strings.TrimLeft(result, "!")
 
 	if utf8.RuneCountInString(result) < w {
-		result = strings.Join([]string{
+		result = data.StrConcat(
 			strings.Repeat("!", w-utf8.RuneCountInString(result)), result,
-		}, "")
+		)
 	}
 
 	return result, nil

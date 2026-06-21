@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/APRSCN/aprsutils"
+	"go.gh.ink/toolbox/data"
 	"go.gh.ink/toolbox/xfmt"
 )
 
@@ -487,7 +488,7 @@ func (c *Client) precomputeUDPLogin() {
 	if c.mode != Fullfeed && c.filter != "" {
 		login += xfmt.Sprintf(" filter %s", c.filter)
 	}
-	c.udpLogin = strings.Join([]string{login, "\r\n"}, "")
+	c.udpLogin = data.StrConcat(login, "\r\n")
 }
 
 // Login to an APRS server
@@ -502,7 +503,7 @@ func (c *Client) login() error {
 	if c.mode != Fullfeed && c.filter != "" {
 		loginStr += xfmt.Sprintf(" filter %s", c.filter)
 	}
-	loginStr = strings.Join([]string{loginStr, "\r\n"}, "")
+	loginStr = data.StrConcat(loginStr, "\r\n")
 
 	// Send login request
 	sent, err := c.conn.Write([]byte(loginStr))
@@ -745,9 +746,9 @@ func (c *Client) SendPacket(packet string) error {
 	// Construct datagram/stream payload.
 	var fullPacket string
 	if c.protocol == UDP {
-		fullPacket = strings.Join([]string{c.udpLogin, packet, "\r\n"}, "")
+		fullPacket = data.StrConcat(c.udpLogin, packet, "\r\n")
 	} else {
-		fullPacket = strings.Join([]string{packet, "\r\n"}, "")
+		fullPacket = data.StrConcat(packet, "\r\n")
 	}
 
 	sent, err := c.conn.Write([]byte(fullPacket))

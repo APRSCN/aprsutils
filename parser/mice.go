@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"go.gh.ink/regexp"
+	"go.gh.ink/toolbox/data"
 
 	"github.com/APRSCN/aprsutils"
 	"github.com/APRSCN/aprsutils/utils"
@@ -67,13 +68,13 @@ func (p *Parsed) parseMicE(dstCall string, body string) (string, error) {
 	for _, i := range dstCall {
 		c := byte(i)
 		if c == 'K' || c == 'L' || c == 'Z' { // 空格
-			tempDstCall = strings.Join([]string{tempDstCall, " "}, "")
+			tempDstCall = data.StrConcat(tempDstCall, " ")
 		} else if c > 76 { // P-Y
-			tempDstCall = strings.Join([]string{tempDstCall, string(c - 32)}, "")
+			tempDstCall = data.StrConcat(tempDstCall, string(c-32))
 		} else if c > 57 { // A-J
-			tempDstCall = strings.Join([]string{tempDstCall, string(c - 17)}, "")
+			tempDstCall = data.StrConcat(tempDstCall, string(c-17))
 		} else { // 0-9
-			tempDstCall = strings.Join([]string{tempDstCall, string(c)}, "")
+			tempDstCall = data.StrConcat(tempDstCall, string(c))
 		}
 	}
 
@@ -166,11 +167,9 @@ func (p *Parsed) parseMicE(dstCall string, body string) (string, error) {
 	} else if posAmbiguity == 1 {
 		lngMinutes = (math.Floor(lngMinutes*10) + 0.5) / 10.0
 	} else if posAmbiguity != 0 {
-		return "", errors.New(
-			strings.Join(
-				[]string{"Unsupported position ambiguity: ", strconv.Itoa(posAmbiguity)}, "",
-			),
-		)
+		return "", errors.New(data.StrConcat(
+			"Unsupported position ambiguity: ", strconv.Itoa(posAmbiguity),
+		))
 	}
 
 	longitude += lngMinutes / 60.0

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"go.gh.ink/regexp"
+	"go.gh.ink/toolbox/data"
 
 	"github.com/APRSCN/aprsutils"
 	"github.com/APRSCN/aprsutils/utils"
@@ -123,7 +124,7 @@ func (p *Parsed) parseDataExtensions(body string) string {
 			p.PHGRange = phgRange
 
 			if phgr != "" {
-				p.PHG = strings.Join([]string{phg, string([]rune(phgr)[0])}, "")
+				p.PHG = data.StrConcat(phg, string([]rune(phgr)[0]))
 				rate, _ := strconv.ParseInt(string([]rune(phgr)[0]), 16, 64)
 				p.PHGRate = int(rate)
 			}
