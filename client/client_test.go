@@ -98,6 +98,7 @@ func TestWaitReturnsAfterDropNoRetry(t *testing.T) {
 		buf := make([]byte, 256)
 		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 		_, _ = conn.Read(buf)
+		_, _ = conn.Write([]byte("# logresp N0CALL unverified, server FAKEUP\r\n"))
 		_ = conn.Close()
 	}()
 

@@ -1,6 +1,8 @@
 package filter
 
 import (
+	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -8,7 +10,7 @@ import (
 	"github.com/APRSCN/aprsutils/parser"
 )
 
-// rangeData holds precompiled center/distance for r/, m/, f/ filters.
+// rangeData holds precompiled centre/distance for r/, m/, f/ filters.
 type rangeData struct {
 	lat, lon float64
 	dist     float64 // km
@@ -28,7 +30,7 @@ type typeData struct {
 	dist       float64
 	allButCWOP bool
 	wantWX     bool // 'w': regular weather (excluding CWOP)
-	wantCWOP   bool // 'c': CWOP weather only
+	wantCWOP   bool // 'c': traffic from CWOP sources
 }
 
 // symbolData holds precompiled symbol matching sets for s/.
@@ -41,7 +43,7 @@ type symbolData struct {
 // qData holds precompiled q-construct matching for q/.
 type qData struct {
 	cons      string // accepted third chars after "qA", e.g. "CXU"
-	analytics bool   // q//i : packets from known igates
+	analytics bool   // q//i: entry IGate seen using qAR/qAr in the last hour
 }
 
 // precompile fills sp.compiled with type-specific parsed data and validates
@@ -59,8 +61,18 @@ func precompile(sp *spec) bool {
 	case 'q':
 		return precompileQ(sp)
 	default:
-		// b/d/e/g/o/O/p/u just need a non-empty arg list.
-		return len(sp.args) > 0
+		if len(sp.args) == 0 {
+			return false
+		}
+		for i, arg := range sp.args {
+			if arg == "" {
+				return false
+			}
+			if sp.typ == 'p' {
+				sp.args[i] = strings.ToUpper(arg)
+			}
+		}
+		return true
 	}
 }
 
@@ -68,7 +80,7 @@ func precompileRange(sp *spec) bool {
 	rd := &rangeData{}
 	switch sp.typ {
 	case 'r': // r/lat/lon/dist
-		if len(sp.args) < 3 {
+		if len(sp.args) != 3 {
 			return false
 		}
 		var err1, err2, err3 error
@@ -79,7 +91,7 @@ func precompileRange(sp *spec) bool {
 			return false
 		}
 	case 'm': // m/dist
-		if len(sp.args) < 1 {
+		if len(sp.args) != 1 {
 			return false
 		}
 		var err error
@@ -88,17 +100,20 @@ func precompileRange(sp *spec) bool {
 			return false
 		}
 	case 'f': // f/call/dist
-		if len(sp.args) < 2 {
+		if len(sp.args) != 2 {
 			return false
 		}
 		rd.call = strings.ToUpper(sp.args[0])
+		if !aprsutils.ValidateCallsign(rd.call) {
+			return false
+		}
 		var err error
 		rd.dist, err = parseFloat(sp.args[1])
 		if err != nil {
 			return false
 		}
 	}
-	if rd.dist < 0 {
+	if rd.dist < 0.1 || rd.lat < -90 || rd.lat > 90 || rd.lon < -180 || rd.lon > 180 {
 		return false
 	}
 	sp.compiled = rd
@@ -106,7 +121,7 @@ func precompileRange(sp *spec) bool {
 }
 
 func precompileArea(sp *spec) bool {
-	if len(sp.args) < 4 {
+	if len(sp.args) != 4 {
 		return false
 	}
 	ad := &areaData{}
@@ -121,7 +136,7 @@ func precompileArea(sp *spec) bool {
 		}
 	}
 	// Require latN >= latS and lonW <= lonE.
-	if ad.latN < ad.latS || ad.lonW > ad.lonE {
+	if ad.latN < ad.latS || ad.lonW > ad.lonE || ad.latN > 90 || ad.latS < -90 || ad.lonW < -180 || ad.lonE > 180 {
 		return false
 	}
 	sp.compiled = ad
@@ -129,7 +144,7 @@ func precompileArea(sp *spec) bool {
 }
 
 func precompileType(sp *spec) bool {
-	if len(sp.args) < 1 || sp.args[0] == "" {
+	if (len(sp.args) != 1 && len(sp.args) != 3) || sp.args[0] == "" {
 		return false
 	}
 	td := &typeData{}
@@ -157,28 +172,32 @@ func precompileType(sp *spec) bool {
 		case 'n':
 			td.bits |= parser.TypeNWS
 		case 'c':
-			// CWOP weather only.
+			// Traffic from CWOP sources, regardless of payload type.
 			td.wantCWOP = true
 		case '*':
 			td.allButCWOP = true
 		default:
-			// Unknown type letter: ignore.
+			return false
 		}
 	}
 	// Optional range extension: t/types/call/km
 	if len(sp.args) >= 3 {
 		td.call = strings.ToUpper(sp.args[1])
 		d, err := parseFloat(sp.args[2])
-		if err == nil && d >= 0 {
-			td.dist = d
-			td.hasRange = true
+		if err != nil || d < 0.1 || !aprsutils.ValidateCallsign(td.call) {
+			return false
 		}
+		td.dist = d
+		td.hasRange = true
 	}
 	sp.compiled = td
 	return true
 }
 
 func precompileSymbol(sp *spec) bool {
+	if len(sp.args) < 1 || len(sp.args) > 3 {
+		return false
+	}
 	// s/primary[/alternate[/overlay]]
 	sd := &symbolData{}
 	if len(sp.args) >= 1 {
@@ -190,7 +209,7 @@ func precompileSymbol(sp *spec) bool {
 	if len(sp.args) >= 3 {
 		sd.overlay = sp.args[2]
 	}
-	if sd.primary == "" && sd.alternate == "" && sd.overlay == "" {
+	if sd.primary == "" && sd.alternate == "" {
 		return false
 	}
 	sp.compiled = sd
@@ -198,6 +217,12 @@ func precompileSymbol(sp *spec) bool {
 }
 
 func precompileQ(sp *spec) bool {
+	if len(sp.args) < 1 || len(sp.args) > 2 {
+		return false
+	}
+	if len(sp.args) == 2 && sp.args[1] != "i" && sp.args[1] != "I" {
+		return false
+	}
 	qd := &qData{}
 	if len(sp.args) >= 1 {
 		qd.cons = sp.args[0]
@@ -214,32 +239,39 @@ func precompileQ(sp *spec) bool {
 
 // --- matchers -------------------------------------------------------------
 
-// withinRange reports whether pkt lies within dist kilometres of the point
-// (lat, lon). It is the shared distance test used by the range (r/), my-range
-// (m/), friend-range (f/) and ranged-type (t/.../call/dist) filters.
-func withinRange(lat, lon float64, pkt *parser.Parsed, dist float64) bool {
-	return aprsutils.CalculateDistanceHaversine(lat, lon, pkt.Lat, pkt.Lon) <= dist
+// packetPosition resolves positionless traffic without changing its packet type.
+func packetPosition(pkt *parser.Parsed, ctx Context) (Position, bool) {
+	if pkt.HasPosition {
+		return Position{Lat: pkt.Lat, Lon: pkt.Lon}, true
+	}
+	call := srcCall(pkt)
+	if pkt.ObjectName != "" {
+		call = pkt.ObjectName
+	}
+	return ctx.StationPosition(call)
 }
 
-func matchRange(sp *spec, pkt *parser.Parsed, _ Context) bool {
-	if !pkt.HasPosition {
+func matchRange(sp *spec, pkt *parser.Parsed, ctx Context) bool {
+	pos, ok := packetPosition(pkt, ctx)
+	if !ok {
 		return false
 	}
 	rd := sp.compiled.(*rangeData)
-	return withinRange(rd.lat, rd.lon, pkt, rd.dist)
+	return aprsutils.CalculateDistanceHaversine(rd.lat, rd.lon, pos.Lat, pos.Lon) <= rd.dist
 }
 
-func matchArea(sp *spec, pkt *parser.Parsed, _ Context) bool {
-	if !pkt.HasPosition {
+func matchArea(sp *spec, pkt *parser.Parsed, ctx Context) bool {
+	pos, ok := packetPosition(pkt, ctx)
+	if !ok {
 		return false
 	}
 	ad := sp.compiled.(*areaData)
-	return pkt.Lat <= ad.latN && pkt.Lat >= ad.latS &&
-		pkt.Lon >= ad.lonW && pkt.Lon <= ad.lonE
+	return pos.Lat <= ad.latN && pos.Lat >= ad.latS && pos.Lon >= ad.lonW && pos.Lon <= ad.lonE
 }
 
 func matchMyRange(sp *spec, pkt *parser.Parsed, ctx Context) bool {
-	if !pkt.HasPosition {
+	packetPos, ok := packetPosition(pkt, ctx)
+	if !ok {
 		return false
 	}
 	pos, ok := ctx.ClientPosition()
@@ -247,11 +279,12 @@ func matchMyRange(sp *spec, pkt *parser.Parsed, ctx Context) bool {
 		return false
 	}
 	rd := sp.compiled.(*rangeData)
-	return withinRange(pos.Lat, pos.Lon, pkt, rd.dist)
+	return aprsutils.CalculateDistanceHaversine(pos.Lat, pos.Lon, packetPos.Lat, packetPos.Lon) <= rd.dist
 }
 
 func matchFriend(sp *spec, pkt *parser.Parsed, ctx Context) bool {
-	if !pkt.HasPosition {
+	packetPos, ok := packetPosition(pkt, ctx)
+	if !ok {
 		return false
 	}
 	rd := sp.compiled.(*rangeData)
@@ -259,16 +292,20 @@ func matchFriend(sp *spec, pkt *parser.Parsed, ctx Context) bool {
 	if !ok {
 		return false
 	}
-	return withinRange(pos.Lat, pos.Lon, pkt, rd.dist)
+	return aprsutils.CalculateDistanceHaversine(pos.Lat, pos.Lon, packetPos.Lat, packetPos.Lon) <= rd.dist
 }
 
 func matchPrefix(sp *spec, pkt *parser.Parsed, _ Context) bool {
-	src := strings.ToUpper(srcCall(pkt))
+	outer := strings.ToUpper(pkt.From)
+	var inner string
+	if pkt.SubPacket != nil && !pkt.PacketType.Has(parser.TypeObject|parser.TypeItem) {
+		inner = strings.ToUpper(srcCall(pkt))
+	}
 	for _, pfx := range sp.args {
 		if pfx == "" {
 			continue
 		}
-		if strings.HasPrefix(src, strings.ToUpper(pfx)) {
+		if strings.HasPrefix(outer, pfx) || strings.HasPrefix(inner, pfx) {
 			return true
 		}
 	}
@@ -276,9 +313,10 @@ func matchPrefix(sp *spec, pkt *parser.Parsed, _ Context) bool {
 }
 
 func matchBuddy(sp *spec, pkt *parser.Parsed, _ Context) bool {
-	src := srcCall(pkt)
+	inner := srcCall(pkt)
+	matchInner := inner != pkt.From && !pkt.PacketType.Has(parser.TypeObject|parser.TypeItem)
 	for _, pat := range sp.args {
-		if matchWild(pat, src) {
+		if matchWild(pat, pkt.From) || (matchInner && matchWild(pat, inner)) {
 			return true
 		}
 	}
@@ -314,7 +352,7 @@ func matchType(sp *spec, pkt *parser.Parsed, ctx Context) bool {
 	if td.wantWX && isWX && !isCWOP {
 		matched = true
 	}
-	// 'c' matches CWOP weather only.
+	// 'c' matches all CWOP traffic.
 	if td.wantCWOP && isCWOP {
 		matched = true
 	}
@@ -330,14 +368,15 @@ func matchType(sp *spec, pkt *parser.Parsed, ctx Context) bool {
 	}
 	// Ranged type filter: packet must also be within dist km of the named
 	// station's last-known position.
-	if !pkt.HasPosition {
+	packetPos, ok := packetPosition(pkt, ctx)
+	if !ok {
 		return false
 	}
 	pos, ok := ctx.StationPosition(td.call)
 	if !ok {
 		return false
 	}
-	return withinRange(pos.Lat, pos.Lon, pkt, td.dist)
+	return aprsutils.CalculateDistanceHaversine(pos.Lat, pos.Lon, packetPos.Lat, packetPos.Lon) <= td.dist
 }
 
 func matchSymbol(sp *spec, pkt *parser.Parsed, _ Context) bool {
@@ -349,35 +388,25 @@ func matchSymbol(sp *spec, pkt *parser.Parsed, _ Context) bool {
 	code := pkt.Symbol[0]
 	table := pkt.Symbol[1]
 
-	switch table {
-	case "/":
+	if table == "/" {
 		return strings.Contains(sd.primary, code)
-	case "\\":
-		if sd.overlay == "" {
-			return strings.Contains(sd.alternate, code)
-		}
-		return strings.Contains(sd.alternate, code)
-	default:
-		// Overlaid symbol: table char is the overlay (not '/' or '\').
-		if sd.overlay != "" && strings.Contains(sd.overlay, table) {
-			return strings.Contains(sd.alternate, code)
-		}
-		if sd.alternate != "" {
-			return strings.Contains(sd.alternate, code)
-		}
+	}
+	if !strings.Contains(sd.alternate, code) {
 		return false
 	}
+	return sd.overlay == "" || (table != "\\" && strings.Contains(sd.overlay, table))
 }
 
 func matchDigi(sp *spec, pkt *parser.Parsed, _ Context) bool {
-	// Match callsigns that have been used (have a trailing '*') in the path,
-	// up to the q-construct.
-	for _, hop := range pktPathBeforeQ(pkt) {
-		used := strings.HasSuffix(hop, "*")
-		call := strings.TrimSuffix(hop, "*")
-		if !used {
-			continue
+	path := pktPathBeforeQ(pkt)
+	usedThrough := -1
+	for i, hop := range path {
+		if strings.HasSuffix(hop, "*") {
+			usedThrough = i
 		}
+	}
+	for _, hop := range path[:usedThrough+1] {
+		call := strings.TrimSuffix(hop, "*")
 		for _, pat := range sp.args {
 			if matchWild(pat, call) {
 				return true
@@ -424,7 +453,7 @@ func matchUnproto(sp *spec, pkt *parser.Parsed, _ Context) bool {
 	return false
 }
 
-func matchQConstruct(sp *spec, pkt *parser.Parsed, _ Context) bool {
+func matchQConstruct(sp *spec, pkt *parser.Parsed, ctx Context) bool {
 	qd := sp.compiled.(*qData)
 	qChar, hasQ := qConstructChar(pkt)
 
@@ -433,10 +462,12 @@ func matchQConstruct(sp *spec, pkt *parser.Parsed, _ Context) bool {
 			return true
 		}
 	}
-	if qd.analytics {
-		// Packets relayed by an igate: qAR/qAr/qAo/qAO.
-		if hasQ && (qChar == 'R' || qChar == 'r' || qChar == 'o' || qChar == 'O') {
+	if qd.analytics && hasQ {
+		if qChar == 'R' || qChar == 'r' {
 			return true
+		}
+		if state, ok := ctx.(IGateContext); ok {
+			return state.KnownIGate(entryCall(pkt))
 		}
 	}
 	return false
@@ -446,14 +477,17 @@ func matchQConstruct(sp *spec, pkt *parser.Parsed, _ Context) bool {
 
 // parseFloat parses a float, accepting an optional leading/trailing space.
 func parseFloat(s string) (float64, error) {
-	return strconv.ParseFloat(strings.TrimSpace(s), 64)
+	n, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err == nil && (math.IsNaN(n) || math.IsInf(n, 0)) {
+		return 0, fmt.Errorf("non-finite filter coordinate")
+	}
+	return n, err
 }
 
-// srcCall returns the effective source callsign, descending into third-party
-// traffic so b/ and p/ match the inner source.
+// srcCall returns the innermost source. Bound traversal for caller-built trees.
 func srcCall(pkt *parser.Parsed) string {
-	if pkt.PacketType.Has(parser.TypeThirdParty) && pkt.SubPacket != nil && pkt.SubPacket.From != "" {
-		return pkt.SubPacket.From
+	for depth := 0; depth < parser.MaxThirdPartyDepth && pkt.SubPacket != nil; depth++ {
+		pkt = pkt.SubPacket
 	}
 	return pkt.From
 }
@@ -462,7 +496,7 @@ func srcCall(pkt *parser.Parsed) string {
 // qAC) and whether one is present in the path.
 func qConstructChar(pkt *parser.Parsed) (byte, bool) {
 	for _, hop := range pkt.Path {
-		if len(hop) == 3 && (hop[0] == 'q') && hop[1] == 'A' {
+		if len(hop) == 3 && hop[0] == 'q' {
 			return hop[2], true
 		}
 	}
@@ -471,21 +505,19 @@ func qConstructChar(pkt *parser.Parsed) (byte, bool) {
 
 // pktPathBeforeQ returns path hops up to (excluding) the q-construct.
 func pktPathBeforeQ(pkt *parser.Parsed) []string {
-	out := make([]string, 0, len(pkt.Path))
-	for _, hop := range pkt.Path {
-		if len(hop) == 3 && hop[0] == 'q' && hop[1] == 'A' {
-			break
+	for i, hop := range pkt.Path {
+		if len(hop) == 3 && hop[0] == 'q' {
+			return pkt.Path[:i]
 		}
-		out = append(out, hop)
 	}
-	return out
+	return pkt.Path
 }
 
 // entryCall returns the entry station callsign: the path element immediately
 // following the q-construct (the igate/server that injected the packet).
 func entryCall(pkt *parser.Parsed) string {
 	for i, hop := range pkt.Path {
-		if len(hop) == 3 && hop[0] == 'q' && hop[1] == 'A' {
+		if len(hop) == 3 && hop[0] == 'q' {
 			if i+1 < len(pkt.Path) {
 				return strings.TrimSuffix(pkt.Path[i+1], "*")
 			}
@@ -514,31 +546,20 @@ func matchWild(pattern, text string) bool {
 
 	// Split on '*' and match the fixed segments in order, anchoring the first
 	// segment to the start and the last to the end (unless adjacent to '*').
-	parts := strings.Split(p, "*")
-	pos := 0
-	for i, part := range parts {
-		if part == "" {
-			continue
+	first, rest, _ := strings.Cut(p, "*")
+	t, ok := strings.CutPrefix(t, first)
+	if !ok {
+		return false
+	}
+	for {
+		part, remaining, more := strings.Cut(rest, "*")
+		if !more {
+			return strings.HasSuffix(t, part)
 		}
-		if i == 0 {
-			if !strings.HasPrefix(t[pos:], part) {
-				return false
-			}
-			pos += len(part)
-			continue
-		}
-		idx := strings.Index(t[pos:], part)
-		if idx < 0 {
+		_, t, ok = strings.Cut(t, part)
+		if !ok {
 			return false
 		}
-		pos += idx + len(part)
+		rest = remaining
 	}
-	// If the pattern does not end with '*', the last segment must reach the end.
-	if !strings.HasSuffix(p, "*") {
-		last := parts[len(parts)-1]
-		if last != "" && !strings.HasSuffix(t, last) {
-			return false
-		}
-	}
-	return true
 }

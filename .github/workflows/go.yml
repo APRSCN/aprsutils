@@ -1,0 +1,43 @@
+name: Go verification
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    if: github.event_name != 'push' || !github.event.deleted
+    timeout-minutes: 15
+    env:
+      GOWORK: 'off'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.0'
+          cache-dependency-path: go.sum
+      - name: Check formatting
+        run: |
+          git ls-files -z -- '*.go' | xargs -0 gofmt -l > "$RUNNER_TEMP/unformatted"
+          cat "$RUNNER_TEMP/unformatted"
+          test ! -s "$RUNNER_TEMP/unformatted"
+      - run: go vet ./...
+      - run: go test -count=1 ./...
+      - run: go test -count=1 -race ./...
+      - name: Bounded input fuzzing
+        run: |
+          go test ./parser -run '^$' -fuzz '^FuzzParseBounded$' -fuzztime 10s -parallel 2
+          go test ./filter -run '^$' -fuzz '^FuzzCompile$' -fuzztime 10s -parallel 2
+          go test ./qConstruct -run '^$' -fuzz '^FuzzQConstruct$' -fuzztime 10s -parallel 2
+          go test ./wire -run '^$' -fuzz '^FuzzReadLine$' -fuzztime 10s -parallel 2

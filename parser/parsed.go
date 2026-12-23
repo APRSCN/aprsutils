@@ -4,6 +4,7 @@ package parser
 // filters (t/...).
 type PacketType uint32
 
+// Packet type flags correspond to the APRS-IS type filter categories.
 const (
 	TypePosition   PacketType = 1 << iota // p - position (compressed/uncompressed/mic-e)
 	TypeObject                            // o - object
@@ -18,13 +19,13 @@ const (
 	TypeBulletin                          // bulletin / announcement (subset of message)
 	TypeThirdParty                        // third-party traffic wrapper
 	TypeNMEA                              // raw NMEA / GPS sentence
-	TypeCWOP                              // c - CWOP weather (subset of weather)
+	TypeCWOP                              // c - traffic from a CWOP source
 )
 
 // Has reports whether the given type bit is set.
 func (t PacketType) Has(b PacketType) bool { return t&b != 0 }
 
-// Parsed is a struct that storage parsed APRS packet
+// Parsed holds the original packet and the header and payload fields decoded from it.
 type Parsed struct {
 	Raw            string
 	From           string

@@ -19,8 +19,7 @@ func (p *Parsed) parseHeader(head string, conf *config) error {
 	}
 
 	// Check fromCall
-	if !(1 <= utils.StringLen(fromCall) && utils.StringLen(fromCall) <= 9) ||
-		!regexp.MustCompile(`(?i)^[a-z0-9]{0,9}(-[a-z0-9]{1,8})?$`).MatchString(fromCall) {
+	if !aprsutils.ValidateCallsign(fromCall) {
 		return errors.New("fromCallsign is invalid")
 	}
 
@@ -45,19 +44,17 @@ func (p *Parsed) parseHeader(head string, conf *config) error {
 		}
 	}
 
-	// Remove space path
-	i := 0
+	afterQ := false
 	for _, pa := range paths {
-		if strings.TrimSpace(pa) != "" {
-			paths[i] = pa
-			i++
+		if len(pa) == 3 && pa[0] == 'q' {
+			afterQ = true
+			continue
 		}
-	}
-	paths = paths[:i]
-
-	// Check callsign in paths
-	for _, pa := range paths {
-		if !regexp.MustCompile(`(?i)^[A-Z0-9\-]{1,9}\*?$`).MatchString(pa) {
+		if afterQ {
+			if !aprsutils.ValidateQIdentifier(pa) {
+				return errors.New("invalid identifier after Q construct")
+			}
+		} else if !aprsutils.ValidatePathCallsign(strings.TrimSuffix(pa, "*")) {
 			return errors.New("invalid callsign in path")
 		}
 	}
@@ -71,7 +68,7 @@ func (p *Parsed) parseHeader(head string, conf *config) error {
 }
 
 // parseBody parses body of APRS packet
-func (p *Parsed) parseBody(body string) error {
+func (p *Parsed) parseBody(body string, conf *config, depth int) error {
 	// Get type (first rune)
 	runes := []rune(body)
 	if len(runes) == 0 {
@@ -95,10 +92,9 @@ func (p *Parsed) parseBody(body string) error {
 	switch packetType {
 	// 3rd party traffic
 	case "}":
-		if err := p.parseThirdParty(body); err != nil {
+		if err := p.parseThirdParty(body, conf, depth); err != nil {
 			return err
 		}
-		p.PacketType |= TypeThirdParty
 	// Invalid
 	case ",":
 		p.parseInvalid(body)
@@ -185,13 +181,6 @@ func (p *Parsed) parseBody(body string) error {
 		p.PacketType |= TypeWeather
 	}
 
-	// CWOP weather (Citizen Weather Observer Program): CW####/DW####/...
-	// callsigns or APRSWXNET path. Tracked separately so t/w can exclude it
-	// and t/c can select it.
-	if p.PacketType.Has(TypeWeather) && isCWOP(p) {
-		p.PacketType |= TypeCWOP
-	}
-
 	// NWS detection: messages/objects whose addressee/identifier/source look
 	// like National Weather Service broadcasts.
 	if p.PacketType.Has(TypeMessage|TypeObject) && isNWS(p) {
@@ -201,26 +190,8 @@ func (p *Parsed) parseBody(body string) error {
 	return nil
 }
 
-// cwopCallRe matches CWOP station callsigns: two letters from C..F (the
-// CWOP-assigned ranges) followed by 4+ digits, e.g. CW1234, DW5678, EW0001.
-var cwopCallRe = regexp.MustCompile(`(?i)^[CDEFGH]W\d{3,}$`)
-
-// isCWOP reports whether a (weather) packet originates from a CWOP station.
-func isCWOP(p *Parsed) bool {
-	if cwopCallRe.MatchString(p.From) {
-		return true
-	}
-	// CWOP traffic is frequently relayed via the APRSWXNET destination/path.
-	if p.To == "APRSWXNET" {
-		return true
-	}
-	for _, hop := range p.Path {
-		if hop == "APRSWXNET" {
-			return true
-		}
-	}
-	return false
-}
+// Match aprsc's source-based t/c classification, including bare CW/DW/EW.
+var cwopCallRE = regexp.MustCompile(`^[CDE]W[0-9]*$`)
 
 // isNWS heuristically detects National Weather Service broadcasts.
 func isNWS(p *Parsed) bool {

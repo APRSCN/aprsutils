@@ -13,6 +13,7 @@ import (
 	"github.com/APRSCN/aprsutils/utils"
 )
 
+// MtypeTableStd maps the three standard Mic-E message bits to status text.
 var MtypeTableStd = map[string]string{
 	"111": "M0: Off Duty",
 	"110": "M1: En Route",
@@ -24,6 +25,7 @@ var MtypeTableStd = map[string]string{
 	"000": "Emergency",
 }
 
+// MtypeTableCustom maps the three custom Mic-E message bits to labels.
 var MtypeTableCustom = map[string]string{
 	"111": "C0: Custom-0",
 	"110": "C1: Custom-1",
@@ -218,7 +220,7 @@ func (p *Parsed) parseMicE(dstCall string, body string) (string, error) {
 			}
 
 			telemetry := make([]int, channels)
-			for i := 0; i < channels; i++ {
+			for i := range channels {
 				telemetry[channels-1-i] = int(hexInt >> uint(8*i) & 255)
 			}
 

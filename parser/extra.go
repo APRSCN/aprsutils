@@ -103,16 +103,6 @@ func (p *Parsed) parseTelemetryReport(body string) string {
 	return body
 }
 
-// parseNMEA records a raw NMEA / GPS sentence ( '$' data type ).
-//
-// We do not attempt full GPRMC/GPGGA decoding here (that can be layered on
-// later); we keep the raw body and mark the format so type filters work.
-func (p *Parsed) parseNMEA(body string) string {
-	p.Format = "nmea"
-	p.Body = body
-	return body
-}
-
 // isBinaryString reports whether s consists solely of '0'/'1'.
 func isBinaryString(s string) bool {
 	for _, r := range s {

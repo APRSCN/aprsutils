@@ -42,7 +42,7 @@ func (p *Parsed) parseCommentTelemetry(text string) string {
 		if temp[6] != 0 {
 			bits := temp[6] & 0xFF
 			binaryStr := ""
-			for i := 0; i < 8; i++ {
+			for i := range 8 {
 				if bits&(1<<uint(i)) != 0 {
 					binaryStr = data.StrConcat(binaryStr, "1")
 				} else {
@@ -105,7 +105,7 @@ func (p *Parsed) parseTelemetryConfig(body string) (string, error) {
 			}
 
 			teqns := make([]float64, 15)
-			for i := 0; i < 5; i++ {
+			for i := range 5 {
 				teqns[i*3] = 0.0
 				teqns[i*3+1] = 1.0
 				teqns[i*3+2] = 0.0
@@ -135,7 +135,7 @@ func (p *Parsed) parseTelemetryConfig(body string) (string, error) {
 			}
 
 			groupedEqns := make([][]float64, 5)
-			for i := 0; i < 5; i++ {
+			for i := range 5 {
 				groupedEqns[i] = teqns[i*3 : (i+1)*3]
 			}
 

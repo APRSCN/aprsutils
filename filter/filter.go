@@ -10,17 +10,24 @@
 //	t/  type (+ optional range)    u/  unproto (destination)
 //
 // A filter string is a space-separated list of specs. A leading '-' negates a
-// spec (matching packets are dropped). Type letters and the q construct value
-// are case-sensitive; callsign/prefix matching is not.
+// spec (matching packets are dropped). Type letters and callsigns are
+// case-insensitive; q construct values are case-sensitive.
 //
 // Stateful filters (m/, f/ and the ranged form of t/) need station positions,
 // supplied by the caller through a Context.
 package filter
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/APRSCN/aprsutils/parser"
+)
+
+// Limits bound work and retained state for client-supplied filters.
+const (
+	MaxLength = 7680
+	MaxSpecs  = 384
 )
 
 // Position is a geographic coordinate in decimal degrees.
@@ -44,10 +51,19 @@ type Context interface {
 	StationPosition(callsign string) (pos Position, ok bool)
 }
 
+// IGateContext optionally supplies the learned entry-station history for q//I.
+// Implementations expire entries one hour after their most recent qAR/qAr packet.
+type IGateContext interface {
+	KnownIGate(callsign string) bool
+}
+
 // nilContext is used when the caller passes a nil Context.
 type nilContext struct{}
 
-func (nilContext) ClientPosition() (Position, bool)        { return Position{}, false }
+// ClientPosition reports no known client location.
+func (nilContext) ClientPosition() (Position, bool) { return Position{}, false }
+
+// StationPosition reports no cached station location.
 func (nilContext) StationPosition(string) (Position, bool) { return Position{}, false }
 
 // Filter is a compiled, reusable set of filter specs.
@@ -69,18 +85,56 @@ type spec struct {
 // matchFunc evaluates a single spec against a packet.
 type matchFunc func(s *spec, pkt *parser.Parsed, ctx Context) bool
 
-// Compile parses a filter string into a reusable Filter. Unknown or malformed
-// specs are skipped but recorded in the raw string. It never returns an error;
-// an empty or whitespace-only string yields a Filter that matches nothing.
+// Compile skips invalid clauses for compatibility. Oversized filters match
+// nothing. Servers should use CompileChecked to reject invalid updates.
 func Compile(s string) *Filter {
+	f, err := compile(s, false)
+	if err != nil {
+		return &Filter{}
+	}
+	return f
+}
+
+// CompileChecked validates the whole filter. An empty filter matches nothing.
+// Invalid input returns an error without producing a partially active filter.
+func CompileChecked(s string) (*Filter, error) {
+	return compile(s, true)
+}
+
+// CompileAccepted compiles the valid clauses for aprsc clients and reports
+// the active specification through String. Resource limits still apply to all
+// submitted clauses, including those that do not compile.
+func CompileAccepted(s string) (*Filter, error) {
+	f, err := compile(s, false)
+	if err != nil {
+		return nil, err
+	}
+	active := make([]string, len(f.specs))
+	for i := range f.specs {
+		active[i] = f.specs[i].raw
+	}
+	f.raw = strings.Join(active, " ")
+	return f, nil
+}
+
+func compile(s string, strict bool) (*Filter, error) {
+	if len(s) > MaxLength {
+		return nil, fmt.Errorf("filter exceeds %d bytes", MaxLength)
+	}
+	tokens := strings.Fields(s)
+	if len(tokens) > MaxSpecs {
+		return nil, fmt.Errorf("filter exceeds %d clauses", MaxSpecs)
+	}
 	f := &Filter{raw: s}
-	for _, tok := range strings.Fields(s) {
+	for _, tok := range tokens {
 		sp, ok := compileSpec(tok)
 		if ok {
 			f.specs = append(f.specs, sp)
+		} else if strict {
+			return nil, fmt.Errorf("invalid filter clause %q", tok)
 		}
 	}
-	return f
+	return f, nil
 }
 
 // compileSpec compiles a single token such as "r/60/25/100" or "-t/m".
@@ -108,6 +162,10 @@ func compileSpec(tok string) (spec, bool) {
 		sp.args = strings.Split(tok[slash+1:], "/")
 	}
 
+	head = strings.ToLower(head)
+	if head != "os" && len(head) != 1 {
+		return sp, false
+	}
 	switch head {
 	case "os":
 		sp.typ = 'O' // strict object, distinguished from 'o'
@@ -150,8 +208,27 @@ var matchers = map[byte]matchFunc{
 // the packet is dropped. Otherwise, a positive match passes; with no positive
 // specs nothing passes.
 func (f *Filter) Match(pkt *parser.Parsed, ctx Context) bool {
-	if f == nil || len(f.specs) == 0 {
-		return false
+	return f.Decide(pkt, ctx) == Accept
+}
+
+// Decision distinguishes an explicit exclusion from a filter that did not
+// match.
+type Decision uint8
+
+const (
+	// NoMatch indicates that no clause selected or excluded the packet.
+	NoMatch Decision = iota
+	// Accept indicates a matching positive filter.
+	Accept
+	// Reject indicates an explicit exclusion by a negative filter.
+	Reject
+)
+
+// Decide distinguishes an explicit negative match from no match. Servers use
+// it to apply default filters before falling through to a client's rules.
+func (f *Filter) Decide(pkt *parser.Parsed, ctx Context) Decision {
+	if f == nil || pkt == nil || len(f.specs) == 0 {
+		return NoMatch
 	}
 	if ctx == nil {
 		ctx = nilContext{}
@@ -161,7 +238,7 @@ func (f *Filter) Match(pkt *parser.Parsed, ctx Context) bool {
 	for i := range f.specs {
 		sp := &f.specs[i]
 		if sp.negate && sp.matcher(sp, pkt, ctx) {
-			return false
+			return Reject
 		}
 	}
 
@@ -169,10 +246,10 @@ func (f *Filter) Match(pkt *parser.Parsed, ctx Context) bool {
 	for i := range f.specs {
 		sp := &f.specs[i]
 		if !sp.negate && sp.matcher(sp, pkt, ctx) {
-			return true
+			return Accept
 		}
 	}
-	return false
+	return NoMatch
 }
 
 // String returns the original filter text.

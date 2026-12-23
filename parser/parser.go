@@ -9,6 +9,7 @@ import (
 	"go.gh.ink/regexp"
 
 	"github.com/APRSCN/aprsutils/utils"
+	"github.com/APRSCN/aprsutils/wire"
 )
 
 // config provides parser config options
@@ -16,16 +17,22 @@ type config struct {
 	disableToCallsignValidate bool
 }
 
-// Option provides a basic option type
+// Option customises the decoding of one packet.
 type Option func(*config)
 
-// WithDisableToCallsignValidate disables to callsign validate
+// WithDisableToCallsignValidate accepts a non-standard destination identifier.
 func WithDisableToCallsignValidate() Option {
 	return func(p *config) {
 		p.disableToCallsignValidate = true
 	}
 }
 
+// MaxThirdPartyDepth bounds nested third-party envelopes.
+const MaxThirdPartyDepth = 8
+
+// Parse decodes a TNC2 packet without changing the original bytes in Raw. On a
+// payload error it may return a valid header and partially decoded fields with
+// the error.
 func Parse(packet string, options ...Option) (Parsed, error) {
 	// Create config
 	conf := &config{
@@ -36,6 +43,10 @@ func Parse(packet string, options ...Option) (Parsed, error) {
 	for _, opt := range options {
 		opt(conf)
 	}
+	return parse(packet, conf, 0)
+}
+
+func parse(packet string, conf *config, depth int) (Parsed, error) {
 
 	// Create result
 	parsed := new(Parsed)
@@ -49,7 +60,10 @@ func Parse(packet string, options ...Option) (Parsed, error) {
 	}
 
 	// Trim
-	packet = strings.Trim(packet, "\r\n")
+	packet = strings.TrimSuffix(strings.TrimSuffix(packet, "\n"), "\r")
+	if err := wire.ValidatePacket(packet); err != nil {
+		return *parsed, err
+	}
 
 	// Split head and body
 	head, body, ok := utils.SplitOnce(packet, ":")
@@ -58,7 +72,7 @@ func Parse(packet string, options ...Option) (Parsed, error) {
 	}
 
 	// Check body
-	if utils.StringLen(head) == 0 || utils.StringLen(body) == 0 {
+	if head == "" || (body == "" && depth == 0) {
 		return *parsed, errors.New("packet head or body is empty")
 	}
 
@@ -67,12 +81,17 @@ func Parse(packet string, options ...Option) (Parsed, error) {
 		return *parsed, err
 	}
 
-	// Parse body
-	if err := parsed.parseBody(body); err != nil {
-		return *parsed, err
+	// A third-party envelope may carry an empty information field
+	if body == "" {
+		return *parsed, nil
 	}
-
-	return *parsed, nil
+	err := parsed.parseBody(body, conf, depth)
+	// CWOP classification follows the outer source, independent of payload type.
+	parsed.PacketType &^= TypeCWOP
+	if cwopCallRE.MatchString(parsed.From) {
+		parsed.PacketType |= TypeCWOP
+	}
+	return *parsed, err
 }
 
 // parseTimeStamp parses timestamp from APRS packet
